@@ -733,10 +733,6 @@ async function verificarSessaoParceiro() {
     // ====================================================
     // OUVIR NOVAS CORRIDAS
     // ====================================================
-    
-    ouvirNovasCorridas(
-        usuario.id
-    );
 
 
         console.log(
