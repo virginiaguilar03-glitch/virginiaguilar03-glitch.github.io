@@ -131,32 +131,91 @@ async function pararEscutaCorridas() {
     }
 }
 
-// ACOMPANHAR ALTERAÇÕES DE UMA CORRIDA
+
+// PARAR O ACOMPANHAMENTO ANTERIOR
+async function pararEscutaCorridas() {
+    if (intervaloCorridasCliente) {
+        clearInterval(intervaloCorridasCliente);
+        intervaloCorridasCliente = null;
+    }
+
+    consultandoCorridasCliente = false;
+}
+
+// ACOMPANHAR ALTERAÇÕES DE UMA CORRIDA PELA API CENTRAL
 async function acompanharCorrida(corridaId) {
-    if (!corridaId || typeof supabaseClient === "undefined") return;
+    if (!corridaId) return;
 
     await pararEscutaCorridas();
+
     corridaAtualClienteId = corridaId;
 
-    canalCorridasCliente = supabaseClient
-        .channel("cliente-corrida-" + corridaId)
-        .on(
-            "postgres_changes",
-            {
-                event: "UPDATE",
-                schema: "public",
-                table: "corridas",
-                filter: "id=eq." + corridaId
-            },
-            (payload) => {
-                console.log("Atualização recebida para a corrida:", payload.new);
-                atualizarPainelCorrida(payload.new);
+    async function consultarAtualizacoesCorrida() {
+        if (consultandoCorridasCliente) return;
+
+        consultandoCorridasCliente = true;
+
+        try {
+            const {
+                data: { session },
+                error: erroSessao
+            } = await supabaseClient.auth.getSession();
+
+            if (erroSessao || !session?.access_token) {
+                console.error("Sessão do cliente inválida:", erroSessao);
+                return;
             }
-        )
-        .subscribe((status) => {
-            console.log("Realtime da corrida do cliente:", status);
-        });
+
+            const resposta = await fetch(
+                "https://vaidtaxi-api.onrender.com/api/v1/corridas",
+                {
+                    method: "GET",
+                    headers: {
+                        "Authorization": `Bearer ${session.access_token}`,
+                        "Content-Type": "application/json"
+                    }
+                }
+            );
+
+            const resultado = await resposta.json();
+
+            if (!resposta.ok || !resultado.sucesso) {
+                console.error(
+                    "Erro ao consultar atualizações da corrida:",
+                    resultado
+                );
+                return;
+            }
+
+            const corrida = (resultado.corridas || []).find(
+                item => item.id === corridaId
+            );
+
+            if (corrida) {
+                console.log("Atualização da corrida recebida pela API:", corrida);
+                atualizarPainelCorrida(corrida);
+            }
+
+        } catch (erro) {
+            console.error("Erro no acompanhamento da corrida:", erro);
+
+        } finally {
+            consultandoCorridasCliente = false;
+        }
+    }
+
+    // Consultar imediatamente
+    await consultarAtualizacoesCorrida();
+
+    // Consultar novamente a cada 10 segundos
+    intervaloCorridasCliente = setInterval(
+        consultarAtualizacoesCorrida,
+        10000
+    );
+
+    console.log("Acompanhamento do cliente iniciado pela API Central.");
 }
+
 
 // BUSCAR A CORRIDA MAIS RECENTE DO CLIENTE
 async function carregarCorridaAtualCliente() {
