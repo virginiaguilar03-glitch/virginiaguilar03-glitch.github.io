@@ -29,6 +29,7 @@ let intervaloCorridasCliente = null;
 let consultandoCorridasCliente = false;
 let corridaAtualClienteId = null;
 let intervaloCancelamento = null;
+let intervaloBuscaNovaCorridaCliente = null;
 
 // STATUS E MENSAGENS
 const statusCorridas = {
@@ -319,25 +320,66 @@ async function verificarCliente() {
         await carregarCorridaAtualCliente();
 
         // DETECTAR NOVAS CORRIDAS DO CLIENTE
-        canalCorridasCliente = supabaseClient
-            .channel("cliente-novas-corridas-" + usuario.id)
-            .on(
-                "postgres_changes",
-                {
-                    event: "INSERT",
-                    schema: "public",
-                    table: "corridas",
-                    filter: "cliente_id=eq." + usuario.id
-                },
-                (payload) => {
-                    console.log("Nova corrida detectada:", payload.new);
-                    atualizarPainelCorrida(payload.new);
-                    acompanharCorrida(payload.new.id);
+       // DETECTAR NOVAS CORRIDAS PELA API CENTRAL
+async function verificarNovaCorridaCliente() {
+    try {
+        const {
+            data: { session },
+            error: erroSessao
+        } = await supabaseClient.auth.getSession();
+
+        if (erroSessao || !session?.access_token) {
+            console.error("Erro ao obter sessão:", erroSessao);
+            return;
+        }
+
+        const resposta = await fetch(
+            "https://vaidtaxi-api.onrender.com/api/v1/corridas",
+            {
+                method: "GET",
+                headers: {
+                    "Authorization": `Bearer ${session.access_token}`,
+                    "Content-Type": "application/json"
                 }
-            )
-            .subscribe((status) => {
-                console.log("Escuta de novas corridas:", status);
-            });
+            }
+        );
+
+        const resultado = await resposta.json();
+
+        if (!resposta.ok || !resultado.sucesso) {
+            console.error("Erro ao verificar novas corridas:", resultado);
+            return;
+        }
+
+        const corridasCliente = (resultado.corridas || [])
+            .filter(corrida => corrida.cliente_id === usuarioClienteId)
+            .sort((a, b) =>
+                new Date(b.created_at) - new Date(a.created_at)
+            );
+
+        const corridaMaisRecente = corridasCliente[0];
+
+        if (
+            corridaMaisRecente &&
+            corridaMaisRecente.id !== corridaAtualClienteId
+        ) {
+            console.log("Nova corrida detectada pela API Central.");
+            await carregarCorridaAtualCliente();
+        }
+
+    } catch (erro) {
+        console.error("Erro ao verificar novas corridas:", erro);
+    }
+}
+
+if (intervaloBuscaNovaCorridaCliente) {
+    clearInterval(intervaloBuscaNovaCorridaCliente);
+}
+
+intervaloBuscaNovaCorridaCliente = setInterval(
+    verificarNovaCorridaCliente,
+    10000
+);
 
     } catch (erro) {
         console.error("Erro inesperado ao verificar cliente:", erro);
@@ -576,6 +618,7 @@ function renderizarHistoricoCorridas(corridas) {
 }
 
 // BUSCAR HISTÓRICO NO SUPABASE
+
 async function carregarHistoricoCorridas() {
     const modal = criarModalHistorico();
     modal.style.display = "flex";
@@ -585,27 +628,16 @@ async function carregarHistoricoCorridas() {
     conteudo.innerHTML =
         '<p style="color:#ccc;">Carregando suas corridas...</p>';
 
-    if (typeof supabaseClient === "undefined") {
-        conteudo.innerHTML = `
-            <p style="color:#ffb3b3;">
-                Não foi possível conectar ao banco de dados.
-                Recarregue a página e tente novamente.
-            </p>
-        `;
-
-        console.error("Histórico: supabaseClient não encontrado.");
-        return;
-    }
-
     try {
-        // GARANTIR QUE O CLIENTE ESTÁ IDENTIFICADO
         if (!usuarioClienteId) {
-            const { data: sessaoData, error: sessaoErro } =
-                await supabaseClient.auth.getSession();
+            const {
+                data: { session },
+                error: erroSessao
+            } = await supabaseClient.auth.getSession();
 
-            if (sessaoErro) throw sessaoErro;
+            if (erroSessao) throw erroSessao;
 
-            usuarioClienteId = sessaoData.session?.user?.id || null;
+            usuarioClienteId = session?.user?.id || null;
         }
 
         if (!usuarioClienteId) {
@@ -617,21 +649,46 @@ async function carregarHistoricoCorridas() {
             return;
         }
 
-        // BUSCAR SOMENTE AS CORRIDAS DO CLIENTE CONECTADO
-        const { data, error } = await supabaseClient
-            .from("corridas")
-            .select("*")
-            .eq("cliente_id", usuarioClienteId)
-            .order("created_at", { ascending: false });
+        const {
+            data: { session },
+            error: erroSessao
+        } = await supabaseClient.auth.getSession();
 
-        if (error) throw error;
+        if (erroSessao || !session?.access_token) {
+            throw new Error("Sessão inválida. Entre novamente.");
+        }
 
-        console.log("Histórico de corridas carregado:", data);
+        const resposta = await fetch(
+            "https://vaidtaxi-api.onrender.com/api/v1/corridas",
+            {
+                method: "GET",
+                headers: {
+                    "Authorization": `Bearer ${session.access_token}`,
+                    "Content-Type": "application/json"
+                }
+            }
+        );
 
-        renderizarHistoricoCorridas(data || []);
+        const resultado = await resposta.json();
+
+        if (!resposta.ok || !resultado.sucesso) {
+            throw new Error(
+                resultado.mensagem || "Não foi possível buscar o histórico."
+            );
+        }
+
+        const corridasCliente = (resultado.corridas || [])
+            .filter(corrida => corrida.cliente_id === usuarioClienteId)
+            .sort((a, b) =>
+                new Date(b.created_at) - new Date(a.created_at)
+            );
+
+        console.log("Histórico carregado pela API Central:", corridasCliente);
+
+        renderizarHistoricoCorridas(corridasCliente);
 
         if (totalCorridas) {
-            totalCorridas.textContent = String((data || []).length);
+            totalCorridas.textContent = String(corridasCliente.length);
         }
 
     } catch (erro) {
@@ -642,8 +699,7 @@ async function carregarHistoricoCorridas() {
                 <p>Não foi possível carregar seu histórico.</p>
                 <p style="font-size:13px;overflow-wrap:anywhere;">
                     ${escaparHtmlHistorico(
-                        erro.message ||
-                        "Verifique a conexão e as permissões do Supabase."
+                        erro.message || "Verifique sua conexão."
                     )}
                 </p>
             </div>
@@ -672,10 +728,18 @@ document.addEventListener("DOMContentLoaded", function () {
     verificarCliente();
 });
 
-// LIMPAR CANAIS AO SAIR DA PÁGINA
+// LIMPAR ACOMPANHAMENTOS AO SAIR DA PÁGINA
 window.addEventListener("beforeunload", function () {
-    if (canalCorridasCliente && typeof supabaseClient !== "undefined") {
-        supabaseClient.removeChannel(canalCorridasCliente);
+    if (intervaloCorridasCliente) {
+        clearInterval(intervaloCorridasCliente);
+    }
+
+    if (intervaloBuscaNovaCorridaCliente) {
+        clearInterval(intervaloBuscaNovaCorridaCliente);
+    }
+
+    if (intervaloCancelamento) {
+        clearInterval(intervaloCancelamento);
     }
 });
 
