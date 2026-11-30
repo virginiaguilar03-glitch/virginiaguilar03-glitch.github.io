@@ -216,47 +216,67 @@ async function acompanharCorrida(corridaId) {
     console.log("Acompanhamento do cliente iniciado pela API Central.");
 }
 
-
-// BUSCAR A CORRIDA MAIS RECENTE DO CLIENTE
+// BUSCAR A CORRIDA MAIS RECENTE DO CLIENTE PELA API CENTRAL
 async function carregarCorridaAtualCliente() {
-    if (!usuarioClienteId || typeof supabaseClient === "undefined") return;
-
     try {
-        const { data, error } = await supabaseClient
-            .from("corridas")
-            .select("*")
-            .eq("cliente_id", usuarioClienteId)
-            .order("created_at", { ascending: false })
-            .limit(1)
-            .maybeSingle();
-
-        if (error) {
-            console.error("Erro ao buscar corrida do cliente:", error);
+        if (!usuarioClienteId) {
+            console.warn("ID do cliente não encontrado.");
             return;
         }
 
-        if (!data) {
-            if (tituloCorridaAtual) {
-                tituloCorridaAtual.textContent = "Nenhuma corrida solicitada";
-            }
+        const {
+            data: { session },
+            error: erroSessao
+        } = await supabaseClient.auth.getSession();
 
-            if (textoCorridaAtual) {
-                textoCorridaAtual.textContent =
-                    "Quando você solicitar uma corrida, o acompanhamento aparecerá nesta área.";
-            }
-
+        if (erroSessao || !session?.access_token) {
+            console.error("Erro ao obter sessão do cliente:", erroSessao);
             return;
         }
 
-        console.log("Corrida mais recente do cliente:", data);
-        atualizarPainelCorrida(data);
-        await acompanharCorrida(data.id);
+        const resposta = await fetch(
+            "https://vaidtaxi-api.onrender.com/api/v1/corridas",
+            {
+                method: "GET",
+                headers: {
+                    "Authorization": `Bearer ${session.access_token}`,
+                    "Content-Type": "application/json"
+                }
+            }
+        );
+
+        const resultado = await resposta.json();
+
+        if (!resposta.ok || !resultado.sucesso) {
+            console.error("Erro ao buscar corrida atual:", resultado);
+            return;
+        }
+
+        const corridasCliente = (resultado.corridas || [])
+            .filter(corrida => corrida.cliente_id === usuarioClienteId)
+            .sort((a, b) =>
+                new Date(b.created_at) - new Date(a.created_at)
+            );
+
+        const corrida = corridasCliente[0];
+
+        if (!corrida) {
+            console.log("Nenhuma corrida encontrada para este cliente.");
+            return;
+        }
+
+        corridaAtualClienteId = corrida.id;
+
+        atualizarPainelCorrida(corrida);
+
+        await acompanharCorrida(corrida.id);
+
+        console.log("Corrida atual carregada pela API Central:", corrida);
 
     } catch (erro) {
-        console.error("Erro ao carregar acompanhamento:", erro);
+        console.error("Erro ao carregar corrida atual:", erro);
     }
 }
-
 // VERIFICAR USUÁRIO E INICIAR INTEGRAÇÃO
 async function verificarCliente() {
     if (typeof supabaseClient === "undefined") {
