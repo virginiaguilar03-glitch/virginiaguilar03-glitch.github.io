@@ -25,7 +25,8 @@ const cliente = {
 };
 
 let usuarioClienteId = null;
-let canalCorridasCliente = null;
+let intervaloCorridasCliente = null;
+let consultandoCorridasCliente = false;
 let corridaAtualClienteId = null;
 let intervaloCancelamento = null;
 
